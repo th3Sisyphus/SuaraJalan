@@ -4,11 +4,14 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.suarajalan.wareader.SuaraJalanApp
+import com.suarajalan.wareader.audio.AudioOutputDetector
 import com.suarajalan.wareader.audio.AudioOutputStatus
 import com.suarajalan.wareader.audio.TtsPlaybackState
 import com.suarajalan.wareader.data.AppSettings
 import com.suarajalan.wareader.data.MessageEventLog
+import com.suarajalan.wareader.domain.ParsedWaEvent
 import com.suarajalan.wareader.domain.ParsedWaMessage
+import com.suarajalan.wareader.domain.WaCallState
 import com.suarajalan.wareader.service.PermissionHelper
 import com.suarajalan.wareader.service.WaNotificationListenerService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +23,8 @@ import kotlinx.coroutines.launch
 
 data class SystemStatusState(
     val hasNotificationAccess: Boolean = false,
-    val isIgnoringBatteryOptimizations: Boolean = false
+    val isIgnoringBatteryOptimizations: Boolean = false,
+    val hasContactsPermission: Boolean = false
 )
 
 data class MainUiState(
@@ -30,6 +34,7 @@ data class MainUiState(
     val history: List<MessageEventLog> = emptyList(),
     val hasNotificationAccess: Boolean = false,
     val isIgnoringBatteryOptimizations: Boolean = false,
+    val hasContactsPermission: Boolean = false,
     val isListenerConnected: Boolean = false
 ) {
     val isReadyToRead: Boolean
@@ -55,6 +60,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             history = history,
             hasNotificationAccess = sys.hasNotificationAccess,
             isIgnoringBatteryOptimizations = sys.isIgnoringBatteryOptimizations,
+            hasContactsPermission = sys.hasContactsPermission,
             isListenerConnected = connected
         )
     }.stateIn(
@@ -67,16 +73,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             history = app.historyStore.events.value,
             hasNotificationAccess = systemStatus.value.hasNotificationAccess,
             isIgnoringBatteryOptimizations = systemStatus.value.isIgnoringBatteryOptimizations,
+            hasContactsPermission = systemStatus.value.hasContactsPermission,
             isListenerConnected = app.isListenerConnected.value
         )
     )
 
     private fun readSystemStatus(): SystemStatusState = SystemStatusState(
         hasNotificationAccess = PermissionHelper.isNotificationListenerEnabled(app),
-        isIgnoringBatteryOptimizations = PermissionHelper.isIgnoringBatteryOptimizations(app)
+        isIgnoringBatteryOptimizations = PermissionHelper.isIgnoringBatteryOptimizations(app),
+        hasContactsPermission = app.savedContactsRepository.hasPermission()
     )
 
     fun refreshSystemStatus() {
+        app.savedContactsRepository.invalidateCache()
         systemStatus.value = readSystemStatus()
         app.audioOutputDetector.refresh()
     }
@@ -136,6 +145,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAnnounceSenderAndGroup(enabled: Boolean) {
         viewModelScope.launch { app.settingsRepository.setAnnounceSenderAndGroup(enabled) }
+    }
+
+    fun setAutoRidingByBluetoothEnabled(enabled: Boolean) {
+        viewModelScope.launch { app.settingsRepository.setAutoRidingByBluetoothEnabled(enabled) }
+    }
+
+    fun addAutoRidingDevice(name: String) {
+        viewModelScope.launch { app.settingsRepository.addAutoRidingDevice(name) }
+    }
+
+    fun removeAutoRidingDevice(name: String) {
+        viewModelScope.launch { app.settingsRepository.removeAutoRidingDevice(name) }
+    }
+
+    fun setAutoDisableOnDisconnect(enabled: Boolean) {
+        viewModelScope.launch { app.settingsRepository.setAutoDisableOnBluetoothDisconnect(enabled) }
+    }
+
+    fun setAnnounceAutoRiding(enabled: Boolean) {
+        viewModelScope.launch { app.settingsRepository.setAnnounceAutoRidingActivation(enabled) }
+    }
+
+    fun setCompactConsecutiveMessages(enabled: Boolean) {
+        viewModelScope.launch { app.settingsRepository.setCompactConsecutiveMessages(enabled) }
+    }
+
+    fun setRepeatUrgentMessages(enabled: Boolean) {
+        viewModelScope.launch { app.settingsRepository.setRepeatUrgentMessages(enabled) }
+    }
+
+    fun setAutoReplyEnabled(enabled: Boolean) {
+        viewModelScope.launch { app.settingsRepository.setAutoReplyEnabled(enabled) }
+    }
+
+    fun setAutoReplyMessage(message: String) {
+        viewModelScope.launch { app.settingsRepository.setAutoReplyMessage(message) }
+    }
+
+    fun setAutoReplyCooldownMinutes(minutes: Int) {
+        viewModelScope.launch { app.settingsRepository.setAutoReplyCooldownMinutes(minutes) }
+    }
+
+    fun setAnnounceWaCallsEnabled(enabled: Boolean) {
+        viewModelScope.launch { app.settingsRepository.setAnnounceWaCallsEnabled(enabled) }
+    }
+
+    fun getPairedBluetoothDevices(): List<String> =
+        AudioOutputDetector.getPairedBluetoothDeviceNames(app)
+
+    fun repeatLastMessage() {
+        app.ttsQueueManager.repeatLastMessage()
     }
 
     fun stopSpeaking() {
@@ -212,5 +272,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 enforceHeadset = enforceHeadset
             )
         }
+    }
+
+    fun simulateConsecutiveBurst(enforceHeadset: Boolean) {
+        val firstContact = uiState.value.settings.allowedContacts.firstOrNull() ?: "Istri"
+        val now = System.currentTimeMillis()
+        val key = "sim:consecutive:$firstContact"
+        val messages = listOf(
+            "Mas sudah sampai mana?",
+            "Kalau lewat minimarket",
+            "Tolong sekalian beli air mineral ya"
+        )
+        messages.forEachIndexed { idx, body ->
+            WaNotificationListenerService.handleIncomingMessage(
+                app = app,
+                message = ParsedWaMessage(
+                    senderName = firstContact,
+                    groupName = null,
+                    rawText = body,
+                    isGroup = false,
+                    timestampMs = now + idx * 1000L,
+                    conversationKey = key
+                ),
+                enforceHeadset = enforceHeadset
+            )
+        }
+    }
+
+    fun simulateCallAlert(
+        callerName: String,
+        callState: WaCallState,
+        isVideo: Boolean,
+        enforceHeadset: Boolean
+    ) {
+        WaNotificationListenerService.handleCallAlert(
+            app = app,
+            call = ParsedWaEvent.CallAlert(
+                callerName = callerName.trim().ifEmpty { "Istri" },
+                callState = callState,
+                isVideo = isVideo,
+                timestampMs = System.currentTimeMillis(),
+                callKey = "sim:call:${System.nanoTime()}"
+            ),
+            enforceHeadset = enforceHeadset,
+            bypassSavedContactCheck = true
+        )
     }
 }

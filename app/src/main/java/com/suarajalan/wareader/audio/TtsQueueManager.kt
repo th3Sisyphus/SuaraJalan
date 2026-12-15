@@ -5,6 +5,8 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,7 +19,9 @@ data class SpeechItem(
     val id: String = UUID.randomUUID().toString(),
     val text: String,
     val speechRate: Float = 1.0f,
-    val label: String = ""
+    val label: String = "",
+    val isRepeatable: Boolean = true,
+    val preDelayMs: Long = 0L
 )
 
 data class TtsPlaybackState(
@@ -25,7 +29,9 @@ data class TtsPlaybackState(
     val hasIndonesianVoice: Boolean = true,
     val isSpeaking: Boolean = false,
     val currentLabel: String? = null,
-    val pendingCount: Int = 0
+    val pendingCount: Int = 0,
+    val hasLastRepeatableMessage: Boolean = false,
+    val lastRepeatableLabel: String? = null
 )
 
 /**
@@ -38,8 +44,11 @@ class TtsQueueManager(context: Context) : TextToSpeech.OnInitListener {
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     private val lock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val queue = ArrayDeque<SpeechItem>()
     private var currentItem: SpeechItem? = null
+    private var lastRepeatableItem: SpeechItem? = null
+    private var pendingDelayedRunnable: Runnable? = null
     private var tts: TextToSpeech? = null
     private var isInitialized = false
     private var indonesianAvailable = true
@@ -118,26 +127,80 @@ class TtsQueueManager(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    fun enqueue(text: String, speechRate: Float = 1.0f, label: String = "") {
+    fun enqueue(
+        text: String,
+        speechRate: Float = 1.0f,
+        label: String = "",
+        isRepeatable: Boolean = true,
+        preDelayMs: Long = 0L
+    ) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
 
+        val item = SpeechItem(
+            text = cleaned,
+            speechRate = speechRate.coerceIn(0.7f, 1.5f),
+            label = label,
+            isRepeatable = isRepeatable,
+            preDelayMs = preDelayMs.coerceAtLeast(0L)
+        )
+        enqueueItem(item)
+    }
+
+    fun enqueueUrgentWithOptionalRepeat(
+        text: String,
+        speechRate: Float = 1.0f,
+        label: String = "",
+        repeatTwice: Boolean
+    ) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+
+        val first = SpeechItem(
+            text = cleaned,
+            speechRate = speechRate.coerceIn(0.7f, 1.5f),
+            label = label,
+            isRepeatable = true
+        )
+        enqueueItem(first)
+
+        if (repeatTwice) {
+            enqueueItem(
+                SpeechItem(
+                    text = "Saya ulangi. $cleaned",
+                    speechRate = speechRate.coerceIn(0.7f, 1.5f),
+                    label = "$label (Ulang)",
+                    isRepeatable = false,
+                    preDelayMs = 800L
+                )
+            )
+        }
+    }
+
+    fun repeatLastMessage(): Boolean {
+        val itemToRepeat = synchronized(lock) { lastRepeatableItem } ?: return false
+        enqueue(
+            text = itemToRepeat.text,
+            speechRate = itemToRepeat.speechRate,
+            label = itemToRepeat.label.ifEmpty { "Pesan Terakhir" },
+            isRepeatable = false
+        )
+        return true
+    }
+
+    private fun enqueueItem(item: SpeechItem) {
         synchronized(lock) {
             if (tts == null) {
                 initEngine()
             }
-            // Cap queue to avoid stale backlog during heavy bursts
+            if (item.isRepeatable) {
+                lastRepeatableItem = item
+            }
             if (queue.size >= MAX_QUEUE_SIZE) {
                 queue.removeFirst()
             }
-            queue.addLast(
-                SpeechItem(
-                    text = cleaned,
-                    speechRate = speechRate.coerceIn(0.7f, 1.5f),
-                    label = label
-                )
-            )
-            if (isInitialized && currentItem == null) {
+            queue.addLast(item)
+            if (isInitialized && currentItem == null && pendingDelayedRunnable == null) {
                 speakNextLocked()
             } else {
                 emitStateLocked()
@@ -147,6 +210,8 @@ class TtsQueueManager(context: Context) : TextToSpeech.OnInitListener {
 
     fun stopAndClear() {
         synchronized(lock) {
+            pendingDelayedRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingDelayedRunnable = null
             queue.clear()
             currentItem = null
             tts?.stop()
@@ -157,6 +222,8 @@ class TtsQueueManager(context: Context) : TextToSpeech.OnInitListener {
 
     fun shutdown() {
         synchronized(lock) {
+            pendingDelayedRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingDelayedRunnable = null
             queue.clear()
             currentItem = null
             tts?.stop()
@@ -194,14 +261,42 @@ class TtsQueueManager(context: Context) : TextToSpeech.OnInitListener {
             return
         }
 
+        if (next.preDelayMs > 0L) {
+            currentItem = next
+            emitStateLocked()
+            val runnable = Runnable {
+                synchronized(lock) {
+                    pendingDelayedRunnable = null
+                    if (currentItem?.id == next.id) {
+                        speakItemNowLocked(next)
+                    }
+                }
+            }
+            pendingDelayedRunnable = runnable
+            mainHandler.postDelayed(runnable, next.preDelayMs)
+            return
+        }
+
+        speakItemNowLocked(next)
+    }
+
+    private fun speakItemNowLocked(item: SpeechItem) {
+        val engine = tts
+        if (!isInitialized || engine == null) {
+            currentItem = null
+            abandonFocusLocked()
+            emitStateLocked()
+            return
+        }
+
         requestFocusLocked()
-        currentItem = next
-        engine.setSpeechRate(next.speechRate)
+        currentItem = item
+        engine.setSpeechRate(item.speechRate)
 
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
-        val result = engine.speak(next.text, TextToSpeech.QUEUE_FLUSH, params, next.id)
+        val result = engine.speak(item.text, TextToSpeech.QUEUE_FLUSH, params, item.id)
         if (result == TextToSpeech.ERROR) {
             currentItem = null
             if (queue.isNotEmpty()) {
@@ -233,7 +328,9 @@ class TtsQueueManager(context: Context) : TextToSpeech.OnInitListener {
             hasIndonesianVoice = indonesianAvailable,
             isSpeaking = currentItem != null,
             currentLabel = currentItem?.label?.takeIf { it.isNotBlank() },
-            pendingCount = queue.size
+            pendingCount = queue.size,
+            hasLastRepeatableMessage = lastRepeatableItem != null,
+            lastRepeatableLabel = lastRepeatableItem?.label?.takeIf { it.isNotBlank() }
         )
     }
 

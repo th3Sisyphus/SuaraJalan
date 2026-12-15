@@ -74,6 +74,15 @@ class RidingStatusNotifier(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val repeatLastIntent = PendingIntent.getBroadcast(
+            context,
+            103,
+            Intent(context, RidingModeActionReceiver::class.java).apply {
+                action = RidingModeActionReceiver.ACTION_REPEAT_LAST_MESSAGE
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val title = if (audioStatus.isHeadsetConnected) {
             "Mode Berkendara Aktif"
         } else {
@@ -95,6 +104,7 @@ class RidingStatusNotifier(private val context: Context) {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openAppIntent)
+            .addAction(0, "Ulangi", repeatLastIntent)
             .addAction(0, "Hentikan Suara", stopSpeechIntent)
             .addAction(0, "Matikan Mode", disableIntent)
             .build()

@@ -90,7 +90,8 @@ object MessageSanitizer {
     fun prepareSpeech(
         message: ParsedWaMessage,
         isUrgent: Boolean,
-        settings: AppSettings
+        settings: AppSettings,
+        omitSenderPrefix: Boolean = false
     ): SanitizedSpeech {
         val raw = message.rawText.trim()
 
@@ -138,7 +139,7 @@ object MessageSanitizer {
             body = truncatedBody,
             isUrgent = isUrgent,
             isActionPhrase = false,
-            announceSenderAndGroup = settings.announceSenderAndGroup
+            announceSenderAndGroup = settings.announceSenderAndGroup && !omitSenderPrefix
         )
         return SanitizedSpeech(
             bodyForSpeech = truncatedBody,
@@ -189,6 +190,15 @@ object MessageSanitizer {
             slice
         }.trimEnd(',', ';', ':', '-', ' ')
         return "$cut, pesan dipersingkat." to true
+    }
+
+    fun prepareCallSpeech(call: ParsedWaEvent.CallAlert): String {
+        val cleanCaller = cleanForTts(call.callerName).ifEmpty { call.callerName }
+        val kind = if (call.isVideo) "video" else "suara"
+        return when (call.callState) {
+            WaCallState.INCOMING_OR_ONGOING -> "Panggilan $kind WhatsApp dari $cleanCaller."
+            WaCallState.MISSED -> "Panggilan $kind WhatsApp tak terjawab dari $cleanCaller."
+        }
     }
 
     private fun buildFullUtterance(

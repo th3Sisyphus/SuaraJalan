@@ -14,6 +14,16 @@ object WaTitleParser {
         Regex("^.*(panggilan\\s+tak\\s+terjawab|missed\\s+(voice|video)\\s+call).*$", RegexOption.IGNORE_CASE)
     )
 
+    private val MISSED_CALL_REGEX = Regex(
+        "^.*(panggilan(\\s+(suara|video))?\\s+tak\\s+terjawab|missed(\\s+(voice|video))?\\s+call).*$",
+        RegexOption.IGNORE_CASE
+    )
+    private val INCOMING_OR_ONGOING_CALL_REGEX = Regex(
+        "^(?:panggilan(\\s+(suara|video))?(\\s+(masuk|berlangsung|whatsapp))?|(?:incoming|ongoing|whatsapp)(\\s+(voice|video))?\\s+call|ringing|berdering|\\d{1,2}:\\d{2}(?::\\d{2})?)(?:.*)?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val VIDEO_CALL_HINT_REGEX = Regex(".*\\b(video)\\b.*", RegexOption.IGNORE_CASE)
+
     private val IGNORED_TITLES = setOf(
         "whatsapp",
         "whatsapp web",
@@ -125,6 +135,43 @@ object WaTitleParser {
             isGroup = false,
             timestampMs = timestampMs,
             conversationKey = "$fallbackKey|$cleanSender"
+        )
+    }
+
+    /**
+     * Parses incoming/ongoing or missed WhatsApp call notifications.
+     */
+    fun parseCallNotification(
+        rawTitle: String?,
+        rawText: String?,
+        isCallCategory: Boolean,
+        isOngoing: Boolean,
+        timestampMs: Long,
+        fallbackKey: String
+    ): ParsedWaEvent.CallAlert? {
+        val title = rawTitle?.let { stripUnreadCount(it) }.orEmpty()
+        val text = rawText?.trim().orEmpty()
+        if (title.isEmpty() || title.lowercase() in IGNORED_TITLES) return null
+
+        val isMissed = MISSED_CALL_REGEX.matches(text) || MISSED_CALL_REGEX.matches(title)
+        val isIncomingOrOngoing = !isMissed && (
+            isCallCategory ||
+                INCOMING_OR_ONGOING_CALL_REGEX.matches(text) ||
+                (isOngoing && text.contains("panggilan", ignoreCase = true)) ||
+                (isOngoing && text.contains("call", ignoreCase = true))
+            )
+
+        if (!isMissed && !isIncomingOrOngoing) return null
+
+        val isVideo = VIDEO_CALL_HINT_REGEX.matches(text) || VIDEO_CALL_HINT_REGEX.matches(title)
+        val state = if (isMissed) WaCallState.MISSED else WaCallState.INCOMING_OR_ONGOING
+
+        return ParsedWaEvent.CallAlert(
+            callerName = title,
+            callState = state,
+            isVideo = isVideo,
+            timestampMs = timestampMs,
+            callKey = "$fallbackKey|$title|$state"
         )
     }
 }

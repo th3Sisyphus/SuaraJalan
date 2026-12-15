@@ -9,6 +9,7 @@ import java.util.UUID
 enum class MessageOutcome {
     SPOKEN,
     SPOKEN_URGENT,
+    CALL_ALERT,
     SKIPPED
 }
 
@@ -19,6 +20,7 @@ data class MessageEventLog(
     val previewText: String,
     val outcome: MessageOutcome,
     val reason: String,
+    val autoReplied: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis()
 )
 

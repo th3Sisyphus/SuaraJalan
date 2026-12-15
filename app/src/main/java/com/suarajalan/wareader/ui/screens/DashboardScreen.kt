@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.HeadsetOff
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PriorityHigh
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -61,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suarajalan.wareader.data.MessageEventLog
 import com.suarajalan.wareader.data.MessageOutcome
+import com.suarajalan.wareader.domain.WaCallState
 import com.suarajalan.wareader.service.PermissionHelper
 import com.suarajalan.wareader.ui.MainUiState
 import com.suarajalan.wareader.ui.theme.AmberWarning
@@ -76,10 +79,13 @@ fun DashboardScreen(
     state: MainUiState,
     onToggleRidingMode: (Boolean) -> Unit,
     onStopSpeaking: () -> Unit,
+    onRepeatLast: () -> Unit,
     onClearHistory: () -> Unit,
     onNavigateToFilters: () -> Unit,
     onSimulateSingle: (sender: String, group: String?, text: String, enforceHeadset: Boolean) -> Unit,
-    onSimulateBurst: (enforceHeadset: Boolean) -> Unit
+    onSimulateBurst: (enforceHeadset: Boolean) -> Unit,
+    onSimulateConsecutive: (enforceHeadset: Boolean) -> Unit,
+    onSimulateCall: (caller: String, callState: WaCallState, isVideo: Boolean, enforceHeadset: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     var showSimulatorSheet by remember { mutableStateOf(false) }
@@ -292,7 +298,25 @@ fun DashboardScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text("Simulasi Pesan")
+                            Text("Simulasi")
+                        }
+                    }
+                    if (state.ttsState.hasLastRepeatableMessage) {
+                        FilledTonalButton(
+                            onClick = onRepeatLast,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Replay,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            val lastLabel = state.ttsState.lastRepeatableLabel
+                            Text(
+                                if (lastLabel != null) "Ulangi Terakhir ($lastLabel)"
+                                else "Ulangi Pesan Terakhir"
+                            )
                         }
                     }
                 }
@@ -373,6 +397,14 @@ fun DashboardScreen(
                 },
                 onSimulateBurst = { enforceHeadset ->
                     onSimulateBurst(enforceHeadset)
+                    showSimulatorSheet = false
+                },
+                onSimulateConsecutive = { enforceHeadset ->
+                    onSimulateConsecutive(enforceHeadset)
+                    showSimulatorSheet = false
+                },
+                onSimulateCall = { caller, callState, isVideo, enforceHeadset ->
+                    onSimulateCall(caller, callState, isVideo, enforceHeadset)
                     showSimulatorSheet = false
                 }
             )
@@ -545,6 +577,7 @@ private fun HistoryEventCard(event: MessageEventLog) {
     val (icon, tint, badgeLabel) = when (event.outcome) {
         MessageOutcome.SPOKEN -> Triple(Icons.Rounded.CheckCircle, EmeraldPrimary, "Dibacakan")
         MessageOutcome.SPOKEN_URGENT -> Triple(Icons.Rounded.PriorityHigh, UrgentCrimson, "Darurat")
+        MessageOutcome.CALL_ALERT -> Triple(Icons.Rounded.Call, MaterialTheme.colorScheme.secondary, "Panggilan WA")
         MessageOutcome.SKIPPED -> Triple(Icons.Rounded.WarningAmber, MaterialTheme.colorScheme.onSurfaceVariant, "Dilewati")
     }
 
@@ -603,10 +636,15 @@ private fun HistoryEventCard(event: MessageEventLog) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            val reasonLine = if (event.autoReplied) {
+                "${event.reason} • Dibalas otomatis"
+            } else {
+                event.reason
+            }
             Text(
-                text = event.reason,
+                text = reasonLine,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (event.autoReplied) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -616,7 +654,9 @@ private fun HistoryEventCard(event: MessageEventLog) {
 private fun SimulatorSheetContent(
     state: MainUiState,
     onSimulateSingle: (sender: String, group: String?, text: String, enforceHeadset: Boolean) -> Unit,
-    onSimulateBurst: (enforceHeadset: Boolean) -> Unit
+    onSimulateBurst: (enforceHeadset: Boolean) -> Unit,
+    onSimulateConsecutive: (enforceHeadset: Boolean) -> Unit,
+    onSimulateCall: (caller: String, callState: WaCallState, isVideo: Boolean, enforceHeadset: Boolean) -> Unit
 ) {
     val defaultContact = state.settings.allowedContacts.firstOrNull() ?: "Istri"
     var sender by remember { mutableStateOf(defaultContact) }
@@ -694,7 +734,36 @@ private fun SimulatorSheetContent(
             onClick = { onSimulateBurst(!bypassHeadset) },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Tes Antrean 3 Pesan Sekaligus (Normal + Foto + Darurat)")
+            Text("Tes Antrean 3 Pesan (Normal + Foto + Darurat)")
+        }
+
+        OutlinedButton(
+            onClick = { onSimulateConsecutive(!bypassHeadset) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Tes Chat Beruntun (Pengirim Sama)")
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    onSimulateCall(sender, WaCallState.INCOMING_OR_ONGOING, false, !bypassHeadset)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Tes Panggilan Masuk")
+            }
+            OutlinedButton(
+                onClick = {
+                    onSimulateCall(sender, WaCallState.MISSED, false, !bypassHeadset)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Tes Tak Terjawab")
+            }
         }
     }
 }

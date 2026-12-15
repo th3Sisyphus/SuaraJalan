@@ -1,7 +1,10 @@
 package com.suarajalan.wareader.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,22 +18,34 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -44,6 +59,7 @@ import com.suarajalan.wareader.ui.theme.EmeraldPrimary
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: MainUiState,
@@ -51,9 +67,27 @@ fun SettingsScreen(
     onSummarizeMediaChange: (Boolean) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onAnnounceSenderChange: (Boolean) -> Unit,
+    onCompactConsecutiveChange: (Boolean) -> Unit,
+    onRepeatUrgentChange: (Boolean) -> Unit,
+    onAnnounceWaCallsChange: (Boolean) -> Unit,
+    onAutoRidingBtEnabledChange: (Boolean) -> Unit,
+    onAddAutoRidingDevice: (String) -> Unit,
+    onRemoveAutoRidingDevice: (String) -> Unit,
+    onAutoDisableOnDisconnectChange: (Boolean) -> Unit,
+    onAnnounceAutoRidingChange: (Boolean) -> Unit,
+    onAutoReplyEnabledChange: (Boolean) -> Unit,
+    onAutoReplyMessageChange: (String) -> Unit,
+    onAutoReplyCooldownChange: (Int) -> Unit,
+    onRequestPairedBluetoothDevices: ((List<String>) -> Unit) -> Unit,
+    onRequestContactsPermission: () -> Unit,
     onTestVoice: () -> Unit
 ) {
     val context = LocalContext.current
+    var showPairedBtDialog by remember { mutableStateOf(false) }
+    var pairedBtDevices by remember { mutableStateOf<List<String>>(emptyList()) }
+    var autoReplyDraft by remember(state.settings.autoReplyMessage) {
+        mutableStateOf(state.settings.autoReplyMessage)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -131,6 +165,38 @@ fun SettingsScreen(
 
                     HorizontalDivider()
 
+                    SettingSwitchRow(
+                        title = "Ringkas Chat Beruntun",
+                        subtitle = "Tidak mengulang nama pengirim jika chat masuk berturut-turut dalam 30 detik.",
+                        checked = state.settings.compactConsecutiveMessages,
+                        onCheckedChange = onCompactConsecutiveChange
+                    )
+
+                    HorizontalDivider()
+
+                    SettingSwitchRow(
+                        title = "Ulangi Pesan Darurat 2x",
+                        subtitle = "Membacakan pesan berlabel darurat dua kali agar tidak terlewat di tengah bising jalan.",
+                        checked = state.settings.repeatUrgentMessages,
+                        onCheckedChange = onRepeatUrgentChange
+                    )
+
+                    HorizontalDivider()
+
+                    SettingSwitchRow(
+                        title = "Peringatan Panggilan WA (Kontak Tersimpan)",
+                        subtitle = "Bacakan panggilan WA masuk/berlangsung dan tak terjawab dari semua kontak yang tersimpan di HP.",
+                        checked = state.settings.announceWaCallsEnabled,
+                        onCheckedChange = { enabled ->
+                            if (enabled && !state.hasContactsPermission) {
+                                onRequestContactsPermission()
+                            }
+                            onAnnounceWaCallsChange(enabled)
+                        }
+                    )
+
+                    HorizontalDivider()
+
                     // Speech rate slider
                     Column {
                         Row(
@@ -197,6 +263,176 @@ fun SettingsScreen(
             }
         }
 
+        // Bluetooth Auto-Riding Section
+        item {
+            Text(
+                text = "Otomatisasi Bluetooth Berkendara",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    SettingSwitchRow(
+                        title = "Aktifkan Otomatis via Bluetooth",
+                        subtitle = "Mode Berkendara otomatis menyala saat interkom helm atau TWS pilihan terhubung.",
+                        checked = state.settings.autoRidingByBluetoothEnabled,
+                        onCheckedChange = onAutoRidingBtEnabledChange
+                    )
+
+                    if (state.settings.autoRidingByBluetoothEnabled) {
+                        HorizontalDivider()
+
+                        SettingSwitchRow(
+                            title = "Matikan Saat Bluetooth Terputus",
+                            subtitle = "Nonaktifkan Mode Berkendara otomatis ketika perangkat pemicu dimatikan.",
+                            checked = state.settings.autoDisableOnBluetoothDisconnect,
+                            onCheckedChange = onAutoDisableOnDisconnectChange
+                        )
+
+                        SettingSwitchRow(
+                            title = "Suara Konfirmasi Aktif",
+                            subtitle = "Bacakan \"Mode berkendara aktif\" saat Bluetooth pemicu terhubung.",
+                            checked = state.settings.announceAutoRidingActivation,
+                            onCheckedChange = onAnnounceAutoRidingChange
+                        )
+
+                        val currentBt = state.audioStatus.connectedBluetoothNames.firstOrNull()
+                        if (currentBt != null &&
+                            state.settings.autoRidingBluetoothDevices.none { it.equals(currentBt, ignoreCase = true) }
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onAddAutoRidingDevice(currentBt) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Gunakan \"$currentBt\" (Terhubung Sekarang)")
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onRequestPairedBluetoothDevices { devices ->
+                                    pairedBtDevices = devices
+                                    showPairedBtDialog = true
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Pilih dari Perangkat Bluetooth Terpasang")
+                        }
+
+                        if (state.settings.autoRidingBluetoothDevices.isNotEmpty()) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                state.settings.autoRidingBluetoothDevices.sorted().forEach { device ->
+                                    InputChip(
+                                        selected = true,
+                                        onClick = { onRemoveAutoRidingDevice(device) },
+                                        label = { Text(device) },
+                                        trailingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Hapus $device",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Belum ada perangkat pemicu dipilih.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-Reply Section
+        item {
+            Text(
+                text = "Balas Otomatis \"Sedang Berkendara\"",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    SettingSwitchRow(
+                        title = "Balas Otomatis Chat Pribadi",
+                        subtitle = "Hanya membalas chat pribadi yang dibacakan (tidak pernah membalas grup).",
+                        checked = state.settings.autoReplyEnabled,
+                        onCheckedChange = onAutoReplyEnabledChange
+                    )
+
+                    if (state.settings.autoReplyEnabled) {
+                        HorizontalDivider()
+
+                        OutlinedTextField(
+                            value = autoReplyDraft,
+                            onValueChange = { autoReplyDraft = it },
+                            label = { Text("Isi Balasan Otomatis") },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (autoReplyDraft.trim() != state.settings.autoReplyMessage) {
+                            Button(
+                                onClick = { onAutoReplyMessageChange(autoReplyDraft) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Simpan Teks Balasan")
+                            }
+                        }
+
+                        Text(
+                            text = "Jeda Ulang per Kontak (Cooldown)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(15 to "15 mnt", 30 to "30 mnt", 60 to "60 mnt", 0 to "1x / sesi")
+                                .forEach { (mins, label) ->
+                                    FilterChip(
+                                        selected = state.settings.autoReplyCooldownMinutes == mins,
+                                        onClick = { onAutoReplyCooldownChange(mins) },
+                                        label = { Text(label) }
+                                    )
+                                }
+                        }
+                    }
+                }
+            }
+        }
+
         // Permissions & Background Reliability
         item {
             Text(
@@ -244,6 +480,21 @@ fun SettingsScreen(
                         actionLabel = if (state.isIgnoringBatteryOptimizations) "Aktif" else "Izinkan",
                         onAction = { PermissionHelper.openBatteryOptimizationSettings(context) }
                     )
+
+                    HorizontalDivider()
+
+                    PermissionStatusRow(
+                        icon = Icons.Rounded.Contacts,
+                        title = "Akses Kontak HP",
+                        subtitle = if (state.hasContactsPermission) {
+                            "Diizinkan • Panggilan WA dari semua kontak tersimpan akan diumumkan."
+                        } else {
+                            "Diperlukan agar panggilan WA dari semua kontak tersimpan dapat dikenali."
+                        },
+                        isGranted = state.hasContactsPermission,
+                        actionLabel = if (state.hasContactsPermission) "Aktif" else "Izinkan",
+                        onAction = onRequestContactsPermission
+                    )
                 }
             }
         }
@@ -274,6 +525,48 @@ fun SettingsScreen(
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    if (showPairedBtDialog) {
+        AlertDialog(
+            onDismissRequest = { showPairedBtDialog = false },
+            title = { Text("Pilih Perangkat Bluetooth") },
+            text = {
+                if (pairedBtDevices.isEmpty()) {
+                    Text(
+                        "Tidak ada perangkat Bluetooth terpasang yang ditemukan (atau izin Bluetooth belum diberikan). Pastikan interkom/TWS sudah di-pair di Setelan Bluetooth HP."
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pairedBtDevices.forEach { device ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onAddAutoRidingDevice(device)
+                                        showPairedBtDialog = false
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bluetooth,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(text = device, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPairedBtDialog = false }) {
+                    Text("Tutup")
+                }
+            }
+        )
     }
 }
 

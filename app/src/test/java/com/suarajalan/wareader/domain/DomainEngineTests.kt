@@ -220,3 +220,131 @@ class MessageDeduplicatorTest {
         assertFalse(dedup.isDuplicate(msg, nowMs = 7_000L))
     }
 }
+
+class V11FeaturesTest {
+
+    @Test
+    fun parsesIncomingOngoingAndMissedWaCalls() {
+        val incoming = WaTitleParser.parseCallNotification(
+            rawTitle = "Istri",
+            rawText = "Panggilan suara masuk",
+            isCallCategory = true,
+            isOngoing = true,
+            timestampMs = 1000L,
+            fallbackKey = "c1"
+        )
+        assertNotNull(incoming)
+        assertEquals(WaCallState.INCOMING_OR_ONGOING, incoming!!.callState)
+        assertFalse(incoming.isVideo)
+
+        val ongoingVideo = WaTitleParser.parseCallNotification(
+            rawTitle = "Budi",
+            rawText = "00:14",
+            isCallCategory = true,
+            isOngoing = true,
+            timestampMs = 1000L,
+            fallbackKey = "c2"
+        )
+        assertNotNull(ongoingVideo)
+        assertEquals(WaCallState.INCOMING_OR_ONGOING, ongoingVideo!!.callState)
+
+        val missedVideo = WaTitleParser.parseCallNotification(
+            rawTitle = "Mama",
+            rawText = "Panggilan video tak terjawab",
+            isCallCategory = false,
+            isOngoing = false,
+            timestampMs = 2000L,
+            fallbackKey = "c3"
+        )
+        assertNotNull(missedVideo)
+        assertEquals(WaCallState.MISSED, missedVideo!!.callState)
+        assertTrue(missedVideo.isVideo)
+        assertEquals(
+            "Panggilan video WhatsApp tak terjawab dari Mama.",
+            MessageSanitizer.prepareCallSpeech(missedVideo)
+        )
+    }
+
+    @Test
+    fun consecutiveTrackerOmitsPrefixWithinWindowAndRestoresAfterwards() {
+        val tracker = ConsecutiveMessageTracker(windowMs = 30_000L)
+        val first = ParsedWaMessage("Istri", null, "Mas", false, 10_000L, "chat1")
+        val second = ParsedWaMessage("Istri", null, "Jangan lupa obat", false, 20_000L, "chat1")
+        val later = ParsedWaMessage("Istri", null, "Sudah beli?", false, 60_000L, "chat1")
+
+        assertFalse(tracker.shouldOmitSenderPrefix(first))
+        assertTrue(tracker.shouldOmitSenderPrefix(second))
+        assertFalse(tracker.shouldOmitSenderPrefix(later))
+
+        val compactSpeech = MessageSanitizer.prepareSpeech(
+            message = second,
+            isUrgent = false,
+            settings = AppSettings(),
+            omitSenderPrefix = true
+        )
+        assertEquals("Jangan lupa obat", compactSpeech.fullUtterance)
+    }
+
+    @Test
+    fun autoReplyCooldownEnforcesMinutesAndSessionReset() {
+        val tracker = AutoReplyCooldownTracker()
+        assertTrue(tracker.canReply("Istri", cooldownMinutes = 30, nowMs = 0L))
+        tracker.markReplied("Istri", nowMs = 0L)
+
+        assertFalse(tracker.canReply("istri", cooldownMinutes = 30, nowMs = 10 * 60_000L))
+        assertTrue(tracker.canReply("istri", cooldownMinutes = 30, nowMs = 31 * 60_000L))
+
+        // Session-only mode (0 minutes)
+        tracker.markReplied("Budi", nowMs = 100L)
+        assertFalse(tracker.canReply("Budi", cooldownMinutes = 0, nowMs = 999_999L))
+        tracker.clearSession()
+        assertTrue(tracker.canReply("Budi", cooldownMinutes = 0, nowMs = 1_000_000L))
+    }
+
+    @Test
+    fun bluetoothTriggerMatcherFiresOnlyOnTransitions() {
+        val matcher = BluetoothTriggerMatcher()
+        val triggers = setOf("Interkom Helm")
+
+        // Initial connect -> ENABLE
+        assertEquals(
+            BluetoothTriggerAction.ENABLE_RIDING_MODE,
+            matcher.onAudioDevicesChanged(
+                autoEnabled = true,
+                autoDisableOnDisconnect = true,
+                triggerDevices = triggers,
+                connectedBluetoothNames = setOf("Interkom Helm"),
+                isCurrentlyRiding = false
+            )
+        )
+        // User manually turned off Riding Mode while still connected -> NONE (don't override)
+        assertEquals(
+            BluetoothTriggerAction.NONE,
+            matcher.onAudioDevicesChanged(
+                autoEnabled = true,
+                autoDisableOnDisconnect = true,
+                triggerDevices = triggers,
+                connectedBluetoothNames = setOf("Interkom Helm"),
+                isCurrentlyRiding = false
+            )
+        )
+        // Disconnect while riding -> DISABLE
+        matcher.onAudioDevicesChanged(
+            autoEnabled = true,
+            autoDisableOnDisconnect = true,
+            triggerDevices = triggers,
+            connectedBluetoothNames = setOf("Interkom Helm"),
+            isCurrentlyRiding = true
+        )
+        assertEquals(
+            BluetoothTriggerAction.DISABLE_RIDING_MODE,
+            matcher.onAudioDevicesChanged(
+                autoEnabled = true,
+                autoDisableOnDisconnect = true,
+                triggerDevices = triggers,
+                connectedBluetoothNames = emptySet(),
+                isCurrentlyRiding = true
+            )
+        )
+    }
+}

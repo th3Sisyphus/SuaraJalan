@@ -6,7 +6,12 @@ import com.suarajalan.wareader.audio.TtsQueueManager
 import com.suarajalan.wareader.data.AppSettings
 import com.suarajalan.wareader.data.ReadingHistoryStore
 import com.suarajalan.wareader.data.SettingsRepository
+import com.suarajalan.wareader.domain.AutoReplyCooldownTracker
+import com.suarajalan.wareader.domain.BluetoothTriggerAction
+import com.suarajalan.wareader.domain.BluetoothTriggerMatcher
+import com.suarajalan.wareader.domain.ConsecutiveMessageTracker
 import com.suarajalan.wareader.service.RidingStatusNotifier
+import com.suarajalan.wareader.service.SavedContactsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +20,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -32,6 +39,12 @@ class SuaraJalanApp : Application() {
         private set
     lateinit var ridingStatusNotifier: RidingStatusNotifier
         private set
+    lateinit var savedContactsRepository: SavedContactsRepository
+        private set
+
+    val consecutiveMessageTracker = ConsecutiveMessageTracker()
+    val autoReplyCooldownTracker = AutoReplyCooldownTracker()
+    private val bluetoothTriggerMatcher = BluetoothTriggerMatcher()
 
     lateinit var currentSettings: StateFlow<AppSettings>
         private set
@@ -46,6 +59,7 @@ class SuaraJalanApp : Application() {
         ttsQueueManager = TtsQueueManager(this)
         historyStore = ReadingHistoryStore()
         ridingStatusNotifier = RidingStatusNotifier(this)
+        savedContactsRepository = SavedContactsRepository(this)
 
         currentSettings = settingsRepository.settingsFlow.stateIn(
             scope = appScope,
@@ -58,6 +72,52 @@ class SuaraJalanApp : Application() {
                 settings.isRidingModeEnabled to audioStatus
             }.collect { (isRiding, audioStatus) ->
                 ridingStatusNotifier.update(isRiding, audioStatus)
+            }
+        }
+
+        // Reset session trackers whenever Riding Mode turns OFF
+        appScope.launch {
+            currentSettings
+                .map { it.isRidingModeEnabled }
+                .distinctUntilChanged()
+                .collect { isRiding ->
+                    if (!isRiding) {
+                        consecutiveMessageTracker.reset()
+                        autoReplyCooldownTracker.clearSession()
+                    }
+                }
+        }
+
+        // Auto-activate / auto-deactivate Riding Mode when trigger Bluetooth devices connect/disconnect
+        appScope.launch {
+            combine(currentSettings, audioOutputDetector.status) { settings, audioStatus ->
+                settings to audioStatus
+            }.collect { (settings, audioStatus) ->
+                val action = bluetoothTriggerMatcher.onAudioDevicesChanged(
+                    autoEnabled = settings.autoRidingByBluetoothEnabled,
+                    autoDisableOnDisconnect = settings.autoDisableOnBluetoothDisconnect,
+                    triggerDevices = settings.autoRidingBluetoothDevices,
+                    connectedBluetoothNames = audioStatus.connectedBluetoothNames,
+                    isCurrentlyRiding = settings.isRidingModeEnabled
+                )
+                when (action) {
+                    BluetoothTriggerAction.ENABLE_RIDING_MODE -> {
+                        settingsRepository.setRidingMode(true)
+                        if (settings.announceAutoRidingActivation) {
+                            ttsQueueManager.enqueue(
+                                text = "Mode berkendara aktif.",
+                                speechRate = settings.speechRate,
+                                label = "Bluetooth Otomatis",
+                                isRepeatable = false
+                            )
+                        }
+                    }
+                    BluetoothTriggerAction.DISABLE_RIDING_MODE -> {
+                        ttsQueueManager.stopAndClear()
+                        settingsRepository.setRidingMode(false)
+                    }
+                    BluetoothTriggerAction.NONE -> Unit
+                }
             }
         }
     }

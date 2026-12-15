@@ -62,11 +62,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var pendingBluetoothCallback: ((List<String>) -> Unit)? = null
+    private var openPickerAfterContactsGrant = false
+
+    private val requestBluetoothPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val callback = pendingBluetoothCallback
+        pendingBluetoothCallback = null
+        if (callback != null) {
+            if (granted) {
+                callback(viewModel.getPairedBluetoothDevices())
+            } else {
+                Toast.makeText(
+                    this,
+                    "Izin Bluetooth ditolak. Gunakan tombol 'Gunakan Perangkat Terhubung' saat headset tersambung.",
+                    Toast.LENGTH_LONG
+                ).show()
+                callback(emptyList())
+            }
+        }
+    }
+
     private val requestContactsPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        viewModel.refreshSystemStatus()
+        val shouldPick = openPickerAfterContactsGrant
+        openPickerAfterContactsGrant = false
         if (granted) {
-            pickContactLauncher.launch(null)
+            if (shouldPick) {
+                pickContactLauncher.launch(null)
+            } else {
+                Toast.makeText(this, "Akses kontak diaktifkan untuk panggilan WA", Toast.LENGTH_SHORT).show()
+            }
         } else {
             Toast.makeText(
                 this,
@@ -90,7 +119,9 @@ class MainActivity : ComponentActivity() {
                         }
                         viewModel.setRidingMode(enabled)
                     },
-                    onPickPhoneContact = { launchPhoneContactPicker() }
+                    onPickPhoneContact = { launchPhoneContactPicker() },
+                    onRequestContactsPermission = { requestContactsAccessOnly() },
+                    onRequestPairedBluetoothDevices = { onResult -> requestPairedBluetooth(onResult) }
                 )
             }
         }
@@ -121,7 +152,33 @@ class MainActivity : ComponentActivity() {
         if (granted) {
             pickContactLauncher.launch(null)
         } else {
+            openPickerAfterContactsGrant = true
             requestContactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        }
+    }
+
+    private fun requestContactsAccessOnly() {
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.refreshSystemStatus()
+        } else {
+            openPickerAfterContactsGrant = false
+            requestContactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        }
+    }
+
+    private fun requestPairedBluetooth(onResult: (List<String>) -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingBluetoothCallback = onResult
+            requestBluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            onResult(viewModel.getPairedBluetoothDevices())
         }
     }
 
@@ -151,7 +208,9 @@ class MainActivity : ComponentActivity() {
 private fun SuaraJalanRoot(
     viewModel: MainViewModel,
     onToggleRidingMode: (Boolean) -> Unit,
-    onPickPhoneContact: () -> Unit
+    onPickPhoneContact: () -> Unit,
+    onRequestContactsPermission: () -> Unit,
+    onRequestPairedBluetoothDevices: ((List<String>) -> Unit) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -198,10 +257,13 @@ private fun SuaraJalanRoot(
                     state = state,
                     onToggleRidingMode = onToggleRidingMode,
                     onStopSpeaking = viewModel::stopSpeaking,
+                    onRepeatLast = viewModel::repeatLastMessage,
                     onClearHistory = viewModel::clearHistory,
                     onNavigateToFilters = { selectedTab = 1 },
                     onSimulateSingle = viewModel::simulateMessage,
-                    onSimulateBurst = viewModel::simulateQueueBurst
+                    onSimulateBurst = viewModel::simulateQueueBurst,
+                    onSimulateConsecutive = viewModel::simulateConsecutiveBurst,
+                    onSimulateCall = viewModel::simulateCallAlert
                 )
 
                 1 -> FilterScreen(
@@ -223,6 +285,19 @@ private fun SuaraJalanRoot(
                     onSummarizeMediaChange = viewModel::setSummarizeMedia,
                     onSpeechRateChange = viewModel::setSpeechRate,
                     onAnnounceSenderChange = viewModel::setAnnounceSenderAndGroup,
+                    onCompactConsecutiveChange = viewModel::setCompactConsecutiveMessages,
+                    onRepeatUrgentChange = viewModel::setRepeatUrgentMessages,
+                    onAnnounceWaCallsChange = viewModel::setAnnounceWaCallsEnabled,
+                    onAutoRidingBtEnabledChange = viewModel::setAutoRidingByBluetoothEnabled,
+                    onAddAutoRidingDevice = viewModel::addAutoRidingDevice,
+                    onRemoveAutoRidingDevice = viewModel::removeAutoRidingDevice,
+                    onAutoDisableOnDisconnectChange = viewModel::setAutoDisableOnDisconnect,
+                    onAnnounceAutoRidingChange = viewModel::setAnnounceAutoRiding,
+                    onAutoReplyEnabledChange = viewModel::setAutoReplyEnabled,
+                    onAutoReplyMessageChange = viewModel::setAutoReplyMessage,
+                    onAutoReplyCooldownChange = viewModel::setAutoReplyCooldownMinutes,
+                    onRequestPairedBluetoothDevices = onRequestPairedBluetoothDevices,
+                    onRequestContactsPermission = onRequestContactsPermission,
                     onTestVoice = viewModel::speakTestVoice
                 )
             }

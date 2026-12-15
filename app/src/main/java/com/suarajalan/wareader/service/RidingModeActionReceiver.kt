@@ -25,11 +25,15 @@ class RidingModeActionReceiver : BroadcastReceiver() {
             ACTION_STOP_SPEAKING -> {
                 app.ttsQueueManager.stopAndClear()
             }
+            ACTION_REPEAT_LAST_MESSAGE -> {
+                app.ttsQueueManager.repeatLastMessage()
+            }
         }
     }
 
     companion object {
         const val ACTION_DISABLE_RIDING_MODE = "com.suarajalan.wareader.ACTION_DISABLE_RIDING_MODE"
         const val ACTION_STOP_SPEAKING = "com.suarajalan.wareader.ACTION_STOP_SPEAKING"
+        const val ACTION_REPEAT_LAST_MESSAGE = "com.suarajalan.wareader.ACTION_REPEAT_LAST_MESSAGE"
     }
 }
